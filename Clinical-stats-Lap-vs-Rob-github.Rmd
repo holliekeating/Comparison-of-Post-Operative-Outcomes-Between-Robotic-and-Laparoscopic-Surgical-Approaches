@@ -1,0 +1,2595 @@
+---
+title: "\\textbf{Comparison of Post-Operative Outcomes Between Robotic and Laparoscopic Surgical Approaches}"
+author: "Hollie Keating"
+date: "\\small 06 July 2026"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+```
+
+```{r}
+library(tidyverse)
+library(nlme)
+library(lme4)
+library(lmerTest)
+library(stringr)
+library(table1)
+library(sjPlot)
+library(nortest)
+library(car)
+library(broom)
+library(broom.helpers)
+library(performance)
+library(moderndive)
+library(broom)
+library(broom.helpers)
+library(broom.mixed)
+library(emmeans)
+library(sjPlot)
+library(MKpower)
+
+
+
+```
+
+
+```{r}
+# Reading in the data - minus comp files
+setwd("~/Clinical Research/R")
+rm(rob_df)
+rm(lap_df)
+rob_df <- read_csv("Data/Rob stats - Lap v Robotic SIRS.csv")
+lap_df <- read_csv("Data/Lap stats - Lap v Robotic SIRS.csv")
+
+
+# Filter for non-complications only
+# rob_df <- rob_df %>% filter(`If CRP high / rise - why? Complications/infections? - see discharge summaries.`== 0)
+# lap_df <- lap_df %>% filter(`If CRP high / rise - why? Complications/infections? - see discharge summaries.`== 0)
+
+
+# # filter for NA complications and missing values ie na complications 
+# rob_df1 <- rob_df %>% filter(rob_df$`If CRP high / rise - why? Complications/infections? - see discharge summaries.` %in% c("N/A", "NA")| is.na(`If CRP high / rise - why? Complications/infections? - see discharge summaries.`))
+# 
+# lap_df1 <- lap_df %>% filter(lap_df$`If CRP high / rise - why? Complications/infections? - see discharge summaries.` %in% c("N/A", "NA")| is.na(`If CRP high / rise - why? Complications/infections? - see discharge summaries.`))
+
+rob_df_biom <- rob_df %>% 
+  slice(1:50) %>%      # only include patient rows
+  select('MRN', 'Age',
+                   'Laparoscopic 0 Robotic 1 Open 2',
+                   #'Pre op CRP', 'Pre op WCC', 'Pre op Neutrophils', 'Pre op Lymyphocytes',
+                   #'Pre op Hb', 'Pre op Albumin',
+                   #'Pre-op Platelets', 
+                   #'Post-op Platelets (D1 if possible)',
+                  'D1 CRP','D1 WCC','D1 Neutrophils','D1 Lymyphocytes','D1 Hb','D1 Albumin',
+                  'D3 CRP','D3 WCC','D3 Neutrophils','D3 Lymphocytes','D3 Hb','D3 Albumin',
+                  'D5 CRP','D5 WCC','D5 Neutrophils','D5 Lymphocytes','D5 Hb','D5 Albumin',
+                  'D7 CRP','D7 WCC','D7 Neutrophils','D7 Lymphocytes','D7 Hb','D7 Albumin')
+
+
+lap_df_biom <- lap_df %>% slice(1:150) %>% 
+  select('MRN', 'Age',
+                  'Laparoscopic 0 Robotic 1 Open 2',
+                  #  'Pre op CRP', 'Pre op WCC', 'Pre op Neutrophils', 'Pre op Lymyphocytes',
+                  #  'Pre op Hb', 'Pre op Albumin',
+                  #  'Pre-op Platelets', 
+                  # 'Post-op Platelets (D1 if possible)',
+                  'D1 CRP','D1 WCC','D1 Neutrophils','D1 Lymyphocytes','D1 Hb','D1 Albumin',
+                  'D3 CRP','D3 WCC','D3 Neutrophils','D3 Lymphocytes','D3 Hb','D3 Albumin',
+                  'D5 CRP','D5 WCC','D5 Neutrophils','D5 Lymphocytes','D5 Hb','D5 Albumin',
+                  'D7 CRP','D7 WCC','D7 Neutrophils','D7 Lymphocytes','D7 Hb','D7 Albumin')
+
+rob_df_biom <- rob_df_biom %>% rename(Surgery = `Laparoscopic 0 Robotic 1 Open 2`) %>% mutate(Age = as.numeric(Age),
+         Surgery = as.factor(Surgery))
+lap_df_biom <- lap_df_biom %>% rename(Surgery = `Laparoscopic 0 Robotic 1 Open 2`) %>% mutate(Age = as.numeric(Age),
+         Surgery = as.factor(Surgery))
+
+# if including pre op measurements 
+         # ,
+         # "D1 Platelets" = 'Post-op Platelets (D1 if possible)',
+         #  "Pre op Platelets" = 'Pre-op Platelets')
+
+combined_df <- bind_rows(rob_df_biom, lap_df_biom)
+
+          
+
+# Long format for mixed effects model one observation per row.
+
+df <- combined_df %>%
+  pivot_longer(
+    cols = -c(MRN, Surgery, Age),
+    names_to = c("Day", "Biomarker"),
+    names_pattern = "(Pre|D1|D3|D5|D7) (.*)",
+    values_to = "Value") %>% 
+  mutate(Biomarker = as.factor(Biomarker),
+         Day = as.factor(Day))
+
+
+df$Biomarker <-  str_remove(df$Biomarker, "^op ")
+
+
+# Convert day labels into numeric values
+
+df <- df %>%
+  mutate(Day = dplyr::recode(Day,
+                             "Pre" = 0,
+                             "D1"  = 1,
+                             "D3"  = 3,
+                             "D5"  = 5,
+                             "D7"  = 7),
+         Surgery = dplyr::recode(Surgery,
+                                 "0" = "Laparoscopic",
+                                 "1" = "Robotic"),
+         
+
+    Value_raw = Value,
+    Value = as.numeric(gsub("<", "", Value)) # makes measurements with less than equal to ie <1 = 1. Substitute < with " " & leaves the value
+   ) %>%
+
+    group_by(MRN, Biomarker) %>%
+    mutate(baseline = first(na.omit(Value[Day == 0])), # ignores missing pre-op values
+           change_from_baseline = Value - baseline) %>%
+  ungroup()
+
+
+# combined_df %>%
+#   count(Surgery)
+# 
+# # checks
+# rob_df_biom %>%
+#   summarise(mean = mean(as.numeric(`D1 CRP`), na.rm = TRUE),
+#             median = median(as.numeric(`D1 CRP`), na.rm = TRUE))
+# 
+# lap_df_biom %>% summarise(mean = mean(as.numeric(`D1 CRP`), na.rm = TRUE),
+#                           median = median(as.numeric(`D1 CRP`), na.rm = TRUE))
+
+
+
+```
+
+## Analysis Method
+
+In this study, longitudinal changes in biomarkers were analysed to compare post-operative responses between robotic and laparoscopic surgical approaches. A total of 365 patients were initially included, of whom 118 underwent robotic surgery and 247 underwent laparoscopic surgery. Following adjustment for unrelated complications, 200 patients remained in the final analysis, comprising 50 robotic and 150 laparoscopic cases.
+
+The biomarkers evaluated included C-reactive protein (CRP), white cell count (WCC), neutrophil count, haemoglobin (Hb), albumin, and platelets. 
+
+A mixed-effects modelling framework was implemented to account for repeated measurements within patients. Each bio marker was modeled individually as the primary response, with surgery type, post-operative day, and their interaction included as fixed effects to assess differences in bio marker trajectories over time. A random intercept for patients was incorporated to account for within-patient correlation arising from repeated measures. Biomarkers with skewed distributions (e.g., CRP) were log-transformed to stabilize variance and improve model fit, with results subsequently interpreted on the original scale as ratios of geometric means. 
+
+Welch two-sample t-tests and chi-squared tests were used to compare baseline demographic and clinical characteristics between the robotic and laparoscopic surgery groups. The Wilcoxon rank-sum test was used to compare length of stay. Chi-squared or Fisher’s exact tests, as appropriate, were used to compare binary outcomes, including return to theatre during admission, anastomotic leak, margin status, stoma occurrence, and 30-day readmission between surgical groups. Logistic regression models were used to assess associations between surgery type and binary outcomes, while a quasi-Poisson regression model was used to analyse nodal yield to account for overdispersion.
+
+All statistical analyses were performed using R version 4.5.1 (2025-06-13 ucrt), and RStudio.
+
+
+## Analysis of Biomarkers
+
+### CRP
+
+```{r, fig.width=10, fig.asp=0.5}
+
+# Mean CRP
+# Add counts to the plot:
+counts_df1 <- df %>%
+  filter(Biomarker == "CRP",
+         !is.na(Value)) %>%
+  count(Day, Surgery)
+
+ymin_crp <- min(df$Value[df$Biomarker == "CRP"], na.rm = TRUE)
+
+
+CRP_plot <- df %>% 
+  filter(Biomarker == "CRP") %>%
+  ggplot(aes(x = as.factor(Day), y = Value, fill = Surgery)) +
+  
+  geom_boxplot(
+    position = position_dodge(width = 0.8) # boxplots beside each other 
+    )+
+  labs(#title = "CRP: Robotic vs Laparoscopic",
+       x = "Days Post Op",
+       y = "CRP (mg/L)")+
+  
+  theme_bw()+
+  scale_fill_manual(values = c("Laparoscopic" = "grey40",
+                               "Robotic" = "grey75")) +
+  scale_color_manual(values = c("Laparoscopic" = "grey40",
+                                "Robotic" = "grey75"))+
+  
+  geom_text(data = counts_df1,
+            aes(x=as.factor(Day),
+                y = ymin_crp,
+                label = paste0("n=", n),
+                color = Surgery),
+                position = position_dodge(width = 0.7),
+                vjust = 1.5,
+                show.legend = FALSE,
+                size = 3,
+                inherit.aes = FALSE) # only uses x and y defined in geom_text
+
+CRP_plot
+  
+
+
+
+
+
+# Plot change vs baseline 
+# Add counts to the plot
+counts_df <- df %>%
+  filter(Biomarker == "CRP",
+         !is.na(change_from_baseline)) %>%
+  count(Day, Surgery)
+
+change_ymin_crp <- min(df$change_from_baseline[df$Biomarker == "CRP"], na.rm = TRUE)
+
+
+change_CRP_plot <- df %>% 
+  filter(Biomarker == "CRP") %>%
+  ggplot(aes(x = as.factor(Day), y = change_from_baseline, fill = Surgery)) +
+  
+  geom_boxplot(
+    position = position_dodge(width = 0.8) # boxplots beside each other 
+    )+
+  labs(#title = "Change from baseline CRP: Robotic vs Laparoscopic",
+       x = "Days Post Op",
+       y = "CRP (mg/L)")+
+  
+  theme_bw()+
+  
+  geom_text(data = counts_df,
+            aes(x=as.factor(Day),
+                y = change_ymin_crp,
+                label = paste0("n=", n),
+                color = Surgery),
+            
+                position = position_dodge(width = 0.7),
+                vjust = 1.5,
+                show.legend = FALSE,
+                size = 3,
+                inherit.aes = FALSE) # only uses x and y defined in geom_text
+
+# change_CRP_plot
+
+
+
+
+ 
+```
+
+
+```{r}
+# Mixed Effects Model - Comparing Models
+# Clustered data (5 measurements per patient, pre, 1, 3, 5, 7)
+# Response variable = biomarkers (Value)
+# Explanatory variables = Surgery + factor(Day) + Surgery:factor(Day)
+# Interaction term: Does CRP differ by surgery type over time (days)
+
+crp_df <- df %>% filter(Biomarker == "CRP")
+
+
+# Interaction 
+model_crp <- lme(fixed  = Value ~ Surgery * factor(Day),
+  random = ~ 1 | MRN,
+  data   = crp_df,
+  na.action = na.exclude)
+
+
+# Surgery + Day
+model_crp1 <- lme(fixed  = Value ~ Surgery+factor(Day),
+  random = ~ 1 | MRN,
+  data   = crp_df,
+  na.action = na.exclude)
+
+
+# # Comparing the models
+# 
+# logLik(model_crp) # interaction S*D
+# logLik(model_crp1) # S + D
+# 
+# # anova(model_crp, model_crp_age2) # not working 
+# 
+# 
+# # Interaction vs no interaction vs log transformed models
+# model_performance(model_crp) # interaction S*D
+# model_performance(model_crp1)# S + D
+
+# model_crp - interaction term Surgery*Day
+
+crp_resid <- resid(model_crp, type = "normalized")
+
+
+# crp_resid %>% hist(breaks = 30,
+#      main = "CRP - Standardised Residuals",
+#      xlab = "Standardised residual")
+# 
+# qqnorm(crp_resid)
+# qqline(crp_resid)
+
+
+# (ST311 lecture notes)
+# Anderson Darling test - pvalue<0.05 ie reject H0, ie deviation from normal
+# ad.test(model_crp$residuals)
+
+
+# Scatterplot of residuals vs fitted 
+# Create a df
+# Residuals = observed - fitted
+# Standard residuals divided by residual SD
+
+fits <- data.frame("observedY" = crp_df$Value, 
+                   "fittedY" = fitted(model_crp), 
+                   "residuals" = resid(model_crp), 
+                   "stand.residuals"= resid(model_crp)/summary(model_crp)$sigma)
+
+# fits[1:3, ]
+
+# Residuals vs fitted plot
+
+# fits %>% ggplot(aes(x = fittedY, y = residuals)) +geom_point()+geom_hline(yintercept = 0)+
+#   labs( x = "Fitted CRP", y = "Residuals", title = "Residuals vs Fitted")
+
+# Non constant residuals
+# Residual errors get bigger as fitted CRP gets bigger 
+
+
+```
+
+
+```{r}
+# Log transform response variable - CRP 
+log_model_crp <- lme(log(Value) ~ Surgery * factor(Day),
+                     random = ~ 1 | MRN,
+                     data   = crp_df,
+                     na.action = na.exclude)
+
+
+
+# Check assumptions
+log_crp_resid <- resid(log_model_crp, type = "normalized")
+
+log_crp_resid %>% hist(breaks = 30,
+     main = "log(CRP) - Standardised Residuals",
+     xlab = "Standardised residual")
+
+qqnorm(log_crp_resid)
+qqline(log_crp_resid)
+
+# Scatterplot of residuals vs fitted
+fits2 <- data.frame(
+  fitted = fitted(log_model_crp),
+  resid  = resid(log_model_crp, type = "normalized"))
+
+fits2 %>% ggplot(aes(x = fitted, y = resid)) +
+  geom_point(alpha = 0.4) +
+  geom_hline(yintercept = 0)
+
+   
+# Log(response) no interaction term for comparison
+log_model_crp1 <- lme(log(Value) ~ Surgery+factor(Day),
+  random = ~ 1 | MRN,
+  data   = crp_df,
+  na.action = na.exclude)
+
+
+# Compare models
+# model_performance(model_crp) # interaction S*D
+# model_performance(model_crp1)# S + D
+# model_performance(log_model_crp) # log(response), interaction S*D LOWEST AIC
+# model_performance(log_model_crp1) # log(response), S+D
+
+
+```
+
+```{r}
+# Summary - CRP
+# Summary of log(response) & interaction term S*D
+
+#log_model_crp %>% tab_model
+
+crp_coef_df <- tidy(log_model_crp,
+                    effects = "fixed",
+                    conf.int = TRUE)
+
+
+# exponentiate (log(response))
+crp_coef_exp <- crp_coef_df %>%
+  mutate( estimate = exp(estimate),
+          conf.low = exp(conf.low),
+          conf.high = exp(conf.high))
+
+
+# Ratios of geometric means (pairwise ~)
+# type = "response" back transforms from log scale
+# infer = TRUE includes CIs
+# >1 rob higher. <1 rob lower
+
+
+# Estimated marginal means
+crp_emm <- emmeans(log_model_crp,
+                   ~ Surgery | Day,
+                   type = "response")
+
+crp_means_table <- summary(crp_emm, infer = TRUE) %>%
+  as.data.frame() %>%
+  select(Surgery, Day, response, SE, lower.CL, upper.CL) %>%
+  rename(Mean = response,
+         `Standard Error` = SE,
+         `95% CI Lower` = lower.CL,
+         `95% CI Upper` = upper.CL) %>%
+  mutate(across(where(is.numeric),
+                ~ round(.x, 3)))
+
+
+# Ratios: pairs
+crp_ratio_table <- pairs(crp_emm) %>%
+  summary(infer = TRUE, type = "response") %>%
+  as.data.frame() %>%
+  select(Day,
+         contrast,
+         ratio,
+         SE,
+         lower.CL,
+         upper.CL,
+         p.value) %>%
+  rename(`Ratio (Robotic/Laparoscopic)` = ratio,
+         `Contrast` = contrast,
+         `Standard Error` = SE,
+         `95% CI Lower` = lower.CL,
+         `95% CI Upper` = upper.CL,
+         `P-value` = p.value) %>%
+  mutate(across(where(is.numeric), 
+               ~ round(.x, 3)))
+
+
+
+# Reference is Rob and day1
+#log(CRP) = intercept + beta1(SurgeryLap) + beta2(R day3) + beta3(R day5) + beta4(R day7) + beta5(Lap_Day3) + beta6(L day5) + beta7(L day7)
+
+# log scale: effects are additive
+# original response scale effects are multiplicative. After exp()
+
+# Checks
+
+Intercept <- crp_coef_exp %>%
+  filter(term == "(Intercept)") %>%
+  pull(estimate)
+
+Lap_vs_Rob_Day1 <- crp_coef_exp %>%
+  filter(term == "SurgeryLaparoscopic") %>%
+  pull(estimate)
+
+Day3_vs_Day1_Rob <- crp_coef_exp %>%
+  filter(term == "factor(Day)3") %>%
+  pull(estimate)
+
+Day5_vs_Day1_Rob <- crp_coef_exp %>%
+  filter(term == "factor(Day)5") %>%
+  pull(estimate)
+
+Day7_vs_Day1_Rob <- crp_coef_exp %>%
+  filter(term == "factor(Day)7") %>%
+  pull(estimate)
+
+Interaction_Lap_Day3 <- crp_coef_exp %>%
+  filter(term == "SurgeryLaparoscopic:factor(Day)3") %>%
+  pull(estimate)
+
+Interaction_Lap_Day5 <- crp_coef_exp %>%
+  filter(term == "SurgeryLaparoscopic:factor(Day)5") %>%
+  pull(estimate)
+
+Interaction_Lap_Day7 <- crp_coef_exp %>%
+  filter(term == "SurgeryLaparoscopic:factor(Day)7") %>%
+  pull(estimate)
+
+# Day 1 predicted means
+rob_day1 <- Intercept
+lap_day1 <- Intercept * Lap_vs_Rob_Day1
+
+# Day 3 predicted means
+rob_day3 <- Intercept * Day3_vs_Day1_Rob
+lap_day3 <- Intercept * Lap_vs_Rob_Day1 * Day3_vs_Day1_Rob * Interaction_Lap_Day3
+
+# Day 5 predicted means
+rob_day5 <- Intercept * Day5_vs_Day1_Rob
+lap_day5 <- Intercept * Lap_vs_Rob_Day1 * Day5_vs_Day1_Rob * Interaction_Lap_Day5
+
+# Day 7 predicted means
+rob_day7 <- Intercept * Day7_vs_Day1_Rob
+lap_day7 <- Intercept * Lap_vs_Rob_Day1 * Day7_vs_Day1_Rob * Interaction_Lap_Day7
+
+
+# Robotic / Laparoscopic ratios
+rob_vs_lap_day1 <- rob_day1 / lap_day1
+rob_vs_lap_day3 <- rob_day3 / lap_day3
+rob_vs_lap_day5 <- rob_day5 / lap_day5
+rob_vs_lap_day7 <- rob_day7 / lap_day7
+
+# Laparoscopic / Robotic ratios
+lap_vs_rob_day1 <- lap_day1 / rob_day1
+lap_vs_rob_day3 <- lap_day3 / rob_day3
+lap_vs_rob_day5 <- lap_day5 / rob_day5
+lap_vs_rob_day7 <- lap_day7 / rob_day7
+
+rob_vs_lap_day1
+rob_vs_lap_day3
+rob_vs_lap_day5
+rob_vs_lap_day7
+
+
+```
+
+
+Example of how the statistical analysis results for this project were reported:
+
+- Post-Op Day 1: 
+
+CRP levels at post-operative Day 1 were estimated to be approximately XXX on average in patients who underwent robotic surgery compared to those who underwent laparoscopic surgery, (ratio XXX, 95% CI: XXX, XXX; pvalue = XXX). The ratio confidence interval XXX, and the pvalue is XXX, indicating evidence/no evidence of a difference in CRP levels between the two surgical groups at Day 1. XX robotic and XX laparoscopic CRP measurements were available at this time point. 
+
+
+```{r}
+knitr::kable(crp_means_table,
+             caption = "Estimated geometric mean CRP by surgery and postoperative day.")
+
+knitr::kable(crp_ratio_table,
+             caption = "Table 2. Ratio of geometric mean CRP (Robotic/Laparoscopic) by postoperative day.")
+```
+
+
+
+
+```{r}
+# Comparison of Day 3 CRP only
+crp_df_day3 <- crp_df %>%
+  filter(Day == 3)
+
+# Boxplot
+crp_day3_boxplot <- ggplot(crp_df_day3,
+       aes(x = Surgery, y = Value, fill = Surgery)) +
+  geom_boxplot() +
+  theme_bw() +
+  scale_fill_manual(values = c("Laparoscopic" = "lightblue",
+                               "Robotic" = "black")) +
+  labs(title = "Distribution of CRP on Day 3 by Surgery Type",
+       x = "Surgery Type",
+       y = "CRP (mg/L)") +
+  theme(legend.position = "none")
+
+
+# Geometric mean CRP for each surgery group
+crp_geom_means <- crp_df_day3 %>%
+  group_by(Surgery) %>%
+  summarise(geom_mean = exp(mean(log(Value), na.rm = TRUE)),
+            log_geom_mean = mean(log(Value), na.rm = TRUE),
+            .groups = "drop")
+
+# log(CRP) density plot
+crp_day3_density <- ggplot(crp_df_day3,
+       aes(x = log(Value), fill = Surgery)) +
+  geom_density(alpha = 0.4) +
+  geom_vline(data = crp_geom_means,
+             aes(xintercept = log_geom_mean, colour = Surgery),
+             linetype = "dashed",
+             linewidth = 1,
+             show.legend = FALSE) +
+  theme_bw() +
+  scale_fill_manual(values = c("Laparoscopic" = "lightblue",
+                               "Robotic" = "black")) +
+  scale_colour_manual(values = c("Laparoscopic" = "lightblue",
+                                 "Robotic" = "black")) +
+  labs(title = "Distribution of log(CRP) on Day 3 by Surgery Type",
+       x = "log(CRP)",
+       y = "Density")
+
+# Log-linear model comparing Surgery groups at Day 3
+log_model_crp_day3 <- lm(log(Value) ~ Surgery,
+                         data = crp_df_day3,
+                         na.action = na.exclude)
+
+# Estimated marginal means
+crp_emm_day3 <- emmeans(log_model_crp_day3, 
+                        ~ Surgery,
+                        type = "response")
+
+# Mean CRP by Surgery group
+crp_means_table_day3 <- summary(crp_emm_day3, infer = TRUE) %>%
+  as.data.frame() %>%
+  select(Surgery, response, SE, lower.CL, upper.CL) %>%
+  rename(Mean = response,
+         `Standard Error` = SE,
+         `95% CI Lower` = lower.CL,
+         `95% CI Upper` = upper.CL) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+# Ratio between Surgery groups
+crp_ratio_table_day3 <- pairs(crp_emm_day3) %>%
+  summary(infer = TRUE, type = "response") %>%
+  as.data.frame() %>%
+  select(contrast, ratio, SE, lower.CL, upper.CL, p.value) %>%
+  rename(Contrast = contrast,
+         `Ratio` = ratio,
+         `Standard Error` = SE,
+         `95% CI Lower` = lower.CL,
+         `95% CI Upper` = upper.CL,
+         `P-value` = p.value) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+
+crp_day3_boxplot
+crp_day3_density
+crp_means_table_day3
+crp_ratio_table_day3
+
+
+
+
+
+```
+
+
+
+### WCC 
+
+```{r, fig.width=10, fig.asp=0.5}
+
+# Add counts to the plot:
+wcc_counts_df <- df %>%
+  filter(Biomarker == "WCC",
+         !is.na(Value)) %>%
+  count(Day, Surgery)
+
+ymin_wcc <- min(df$Value[df$Biomarker == "WCC"], na.rm = TRUE)
+
+
+wcc_plot <- df %>% 
+  filter(Biomarker == "WCC") %>%
+  ggplot(aes(x = as.factor(Day), y = Value, fill = Surgery)) +
+  
+  geom_boxplot(
+    position = position_dodge(width = 0.8) # boxplots beside each other 
+    )+
+  labs(#title = "WCC: Robotic vs Laparoscopic",
+       x = "Days Post Op",
+       y = "WCC (10^9/L)")+
+  
+  theme_bw()+
+  scale_fill_manual(values = c("Laparoscopic" = "grey40",
+                               "Robotic" = "grey75")) +
+  scale_color_manual(values = c("Laparoscopic" = "grey40",
+                                "Robotic" = "grey75"))+
+  
+  geom_text(data = wcc_counts_df,
+            aes(x=as.factor(Day),
+                y = ymin_wcc,
+                label = paste0("n=", n),
+                color = Surgery),
+            
+                position = position_dodge(width = 0.7),
+                vjust = 1.5,
+                show.legend = FALSE,
+                size = 3,
+                inherit.aes = FALSE) # only uses x and y defined in geom_text
+
+wcc_plot
+
+
+# Plot change vs baseline 
+# Add counts to the plot
+wcc_change_counts_df <- df %>%
+  filter(
+    Biomarker == "WCC",
+    !is.na(change_from_baseline)
+  ) %>%
+  count(Day, Surgery)
+
+change_ymin_wcc <- min(df$change_from_baseline[df$Biomarker == "WCC"], na.rm = TRUE)
+
+
+change_wcc_plot <- df %>% 
+  filter(Biomarker == "WCC") %>%
+  ggplot(aes(x = as.factor(Day), y = change_from_baseline, fill = Surgery)) +
+  
+  geom_boxplot(
+    position = position_dodge(width = 0.8) # boxplots beside each other 
+    )+
+  labs(title = "Change from baseline WCC: Robotic vs Laparoscopic",
+       x = "Days Post Op",
+       y = "WCC (10^9/L)")+
+  
+  theme_bw()+
+  
+  geom_text(data = wcc_change_counts_df,
+            aes(x=as.factor(Day),
+                y = change_ymin_wcc,
+                label = paste0("n=", n),
+                color = Surgery),
+            
+                position = position_dodge(width = 0.7),
+                vjust = 1.5,
+                show.legend = FALSE,
+                size = 3,
+                inherit.aes = FALSE) # only uses x and y defined in geom_text
+
+#change_wcc_plot
+
+
+
+
+ 
+```
+
+
+```{r}
+# WCC Mixed Effects Models
+
+wcc_df <- df %>% filter(Biomarker == "WCC")
+
+
+# Interaction 
+model_wcc <- lme(fixed  = Value ~ Surgery * factor(Day),
+  random = ~ 1 | MRN,
+  data   = wcc_df,
+  na.action = na.exclude)
+
+# Model Diagnostics
+wcc_resid <- resid(model_wcc, type = "normalized")
+
+
+wcc_resid %>% hist(breaks = 30,
+     main = "WCC - Standardised Residuals",
+     xlab = "Standardised residual")
+
+qqnorm(wcc_resid)
+qqline(wcc_resid)
+
+
+# Anderson Darling test - pvalue<0.05 ie reject H0, ie deviation from normal
+ad.test(model_wcc$residuals)
+
+
+# Scatterplot of residuals vs fitted 
+# Create a df
+# Residuals = observed - fitted
+# Standard residuals divided by residual SD
+
+wcc_fits <- data.frame("observedY" = wcc_df$Value, 
+                   "fittedY" = fitted(model_wcc), 
+                   "residuals" = resid(model_wcc), 
+                   "stand.residuals"= resid(model_wcc)/summary(model_wcc)$sigma)
+
+#wcc_fits[1:3, ]
+
+# Residuals vs fitted plot
+wcc_fits %>% ggplot(aes(x = fittedY, y = residuals)) +geom_point()+geom_hline(yintercept = 0)+
+  labs( x = "Fitted WCC", y = "Residuals", title = "Residuals vs Fitted")
+
+# Non constant residuals
+# Residual errors get bigger as fitted WCC gets bigger 
+
+
+```
+
+
+```{r}
+# Log transform response variable - WCC
+log_model_wcc <- lme(log(Value) ~ Surgery * factor(Day),
+  random = ~ 1 | MRN,
+  data   = wcc_df,
+  na.action = na.exclude)
+
+
+# Check assumptions
+log_wcc_resid <- resid(log_model_wcc, type = "normalized")
+
+log_wcc_resid %>% hist(breaks = 30,
+     main = "log(WCC) - Standardised Residuals",
+     xlab = "Standardised residual")
+
+qqnorm(log_wcc_resid)
+qqline(log_wcc_resid)
+
+# Scatterplot of residuals vs fitted
+wcc_fits2 <- data.frame(
+  fitted = fitted(log_model_wcc),
+  resid  = resid(log_model_wcc, type = "normalized")
+)
+
+wcc_fits2 %>% ggplot(aes(x = fitted, y = resid)) +
+  geom_point(alpha = 0.4) +
+  geom_hline(yintercept = 0)
+
+
+
+```
+
+```{r}
+# Summary WCC
+
+wcc_coef_df <- tidy(log_model_wcc,
+                    effects = "fixed",
+                    conf.int = TRUE)
+
+
+# exponentiate (log(response))
+wcc_coef_exp <- wcc_coef_df %>%
+  mutate(estimate = exp(estimate),
+         conf.low = exp(conf.low),
+         conf.high = exp(conf.high))
+
+# type = "response" back transforms from log scale
+
+# Estimated marginal means
+wcc_emm <- emmeans(log_model_wcc,
+                   ~ Surgery | Day,
+                   type = "response")
+
+wcc_means_table <- summary(wcc_emm, infer = TRUE) %>%
+  as.data.frame() %>%
+  select(Surgery, Day, response, SE, lower.CL, upper.CL) %>%
+  rename(Mean = response,
+         `Standard Error` = SE,
+         `95% CI Lower` = lower.CL,
+         `95% CI Upper` = upper.CL) %>%
+  mutate(across(where(is.numeric),
+                ~ round(.x, 3)))
+
+
+# Ratios: pairs
+wcc_ratio_table <- pairs(wcc_emm) %>%
+  summary(infer = TRUE, type = "response") %>%
+  as.data.frame() %>%
+  select(Day,
+         contrast,
+         ratio,
+         SE,
+         lower.CL,
+         upper.CL,
+         p.value) %>%
+  rename(`Ratio (Robotic/Laparoscopic)` = ratio,
+         `Contrast` = contrast,
+         `Standard Error` = SE,
+         `95% CI Lower` = lower.CL,
+         `95% CI Upper` = upper.CL,
+         `P-value` = p.value) %>%
+  mutate(across(where(is.numeric), 
+               ~ round(.x, 3)))
+
+```
+
+```{r}
+knitr::kable(wcc_means_table,
+             caption = "Estimated geometric mean WCC by surgery and postoperative day.")
+
+knitr::kable(wcc_ratio_table,
+             caption = "Table 2. Ratio of geometric mean WCC (Robotic/Laparoscopic) by postoperative day.")
+```
+
+
+
+### Neutrophils
+
+```{r, fig.width=10, fig.asp=0.5}
+
+# Add counts to the plot:
+Neutrophils_counts_df <- df %>%
+  filter(Biomarker == "Neutrophils",
+         !is.na(Value)) %>%
+  count(Day, Surgery)
+
+ymin_Neutrophils <- min(df$Value[df$Biomarker == "Neutrophils"], na.rm = TRUE)
+
+
+Neutrophils_plot <- df %>% 
+  filter(Biomarker == "Neutrophils") %>%
+  ggplot(aes(x = as.factor(Day), y = Value, fill = Surgery)) +
+  
+  geom_boxplot(
+    position = position_dodge(width = 0.8) # boxplots beside each other 
+    )+
+  labs(#title = "Neutrophils: Robotic vs Laparoscopic",
+       x = "Days Post Op",
+       y = "Neutrophils (10^9/L)")+
+  
+  theme_bw()+
+  scale_fill_manual(values = c("Laparoscopic" = "grey40",
+                               "Robotic" = "grey75")) +
+  scale_color_manual(values = c("Laparoscopic" = "grey40",
+                                "Robotic" = "grey75"))+
+  
+  geom_text(data = Neutrophils_counts_df,
+            aes(x=as.factor(Day),
+                y = ymin_Neutrophils,
+                label = paste0("n=", n),
+                color = Surgery),
+            
+                position = position_dodge(width = 0.7),
+                vjust = 1.5,
+                show.legend = FALSE,
+                size = 3,
+                inherit.aes = FALSE) # only uses x and y defined in geom_text
+
+Neutrophils_plot
+  
+
+
+# Plot change vs baseline 
+# Add counts to the plot
+Neutrophils_change_counts_df <- df %>%
+  filter(
+    Biomarker == "Neutrophils",
+    !is.na(change_from_baseline)
+  ) %>%
+  count(Day, Surgery)
+
+change_ymin_Neutrophils <- min(df$change_from_baseline[df$Biomarker == "Neutrophils"], na.rm = TRUE)
+
+
+change_Neutrophils_plot <- df %>% 
+  filter(Biomarker == "Neutrophils") %>%
+  ggplot(aes(x = as.factor(Day), y = change_from_baseline, fill = Surgery)) +
+  
+  geom_boxplot(
+    position = position_dodge(width = 0.8) # boxplots beside each other 
+    )+
+  labs(title = "Change from baseline WCC: Robotic vs Laparoscopic",
+       x = "Days Post Op",
+       y = "Neutrophils (10^9/L)")+
+  
+  theme_bw()+
+  
+  geom_text(data = Neutrophils_change_counts_df,
+            aes(x=as.factor(Day),
+                y = change_ymin_Neutrophils,
+                label = paste0("n=", n),
+                color = Surgery),
+            
+                position = position_dodge(width = 0.7),
+                vjust = 1.5,
+                show.legend = FALSE,
+                size = 3,
+                inherit.aes = FALSE) # only uses x and y defined in geom_text
+
+#change_Neutrophils_plot
+
+
+ 
+```
+
+
+```{r}
+# Mixed effects model - Neutrophils 
+neu_df <- df %>% filter(Biomarker == "Neutrophils")
+
+
+# Interaction 
+model_neu <- lme(fixed  = Value ~ Surgery * factor(Day),
+  random = ~ 1 | MRN,
+  data   = neu_df,
+  na.action = na.exclude)
+
+
+# Check the Residuals
+neu_resid <- resid(model_neu, type = "normalized")
+
+
+neu_resid %>% hist(breaks = 30,
+     main = "Neutrophils - Standardised Residuals",
+     xlab = "Standardised residual")
+
+qqnorm(neu_resid)
+qqline(neu_resid)
+
+
+# Anderson Darling test - pvalue<0.05 ie reject H0, ie deviation from normal
+ad.test(model_neu$residuals)
+
+
+# Scatterplot of residuals vs fitted 
+# Create a df
+# Residuals = observed - fitted
+# Standard residuals divided by residual SD
+
+neu_fits <- data.frame("observedY" = neu_df$Value, 
+                   "fittedY" = fitted(model_neu), 
+                   "residuals" = resid(model_neu), 
+                   "stand.residuals"= resid(model_neu)/summary(model_neu)$sigma)
+
+#neu_fits[1:3, ]
+
+# Residuals vs fitted plot
+neu_fits %>% ggplot(aes(x = fittedY, y = residuals)) +geom_point()+geom_hline(yintercept = 0)+
+  labs( x = "Fitted Neutrophils", y = "Residuals", title = "Residuals vs Fitted")
+
+# Non constant residuals
+# Residual errors get bigger as fitted Neutrophils gets bigger 
+
+
+```
+
+
+```{r}
+# Log transform response variable - Neurtrophils
+log_model_neu <- lme(log(Value) ~ Surgery * factor(Day),
+                     random = ~ 1 | MRN,
+                     data   = neu_df,
+                     na.action = na.exclude)
+
+
+
+
+# Check assumptions
+log_neu_resid <- resid(log_model_neu, type = "normalized")
+
+log_neu_resid %>% hist(breaks = 30,
+     main = "log(Neutrophils) - Standardised Residuals",
+     xlab = "Standardised residual")
+
+qqnorm(log_neu_resid)
+qqline(log_neu_resid)
+
+# Scatterplot of residuals vs fitted
+neu_fits2 <- data.frame(
+  fitted = fitted(log_model_neu),
+  resid  = resid(log_model_neu, type = "normalized"))
+
+neu_fits2 %>% ggplot(aes(x = fitted, y = resid)) +
+  geom_point(alpha = 0.4) +
+  geom_hline(yintercept = 0)
+
+
+```
+
+
+```{r}
+# Neutrophils Summary
+neu_coef_df <- tidy(log_model_neu,
+                    effects = "fixed",
+                    conf.int = TRUE)
+
+
+
+# exponentiate (log(response))
+neu_coef_exp <- neu_coef_df %>%
+  mutate(estimate = exp(estimate),
+         conf.low = exp(conf.low),
+         conf.high = exp(conf.high))
+
+
+# type = "response" back transforms from log scale
+# >1 rob higher. <1 rob lower
+
+# Estimated marginal means
+neu_emm <- emmeans(log_model_neu,
+                   ~ Surgery | Day,
+                   type = "response")
+
+neu_means_table <- summary(neu_emm, infer = TRUE) %>%
+  as.data.frame() %>%
+  select(Surgery, Day, response, SE, lower.CL, upper.CL) %>%
+  rename(Mean = response,
+         `Standard Error` = SE,
+         `95% CI Lower` = lower.CL,
+         `95% CI Upper` = upper.CL) %>%
+  mutate(across(where(is.numeric),
+                ~ round(.x, 3)))
+
+
+# Ratios: pairs
+neu_ratio_table <- pairs(neu_emm) %>%
+  summary(infer = TRUE, type = "response") %>%
+  as.data.frame() %>%
+  select(Day,
+         contrast,
+         ratio,
+         SE,
+         lower.CL,
+         upper.CL,
+         p.value) %>%
+  rename(`Ratio (Robotic/Laparoscopic)` = ratio,
+         `Contrast` = contrast,
+         `Standard Error` = SE,
+         `95% CI Lower` = lower.CL,
+         `95% CI Upper` = upper.CL,
+         `P-value` = p.value) %>%
+  mutate(across(where(is.numeric), 
+               ~ round(.x, 3)))
+
+
+```
+```{r}
+knitr::kable(neu_means_table,
+             caption = "Estimated geometric mean Neutrophils by surgery and postoperative day.")
+
+knitr::kable(neu_ratio_table,
+             caption = "Table 2. Ratio of geometric mean Neutrophils (Robotic/Laparoscopic) by postoperative day.")
+```
+
+
+
+
+### Hb 
+
+```{r, fig.width=10, fig.asp=0.5}
+# haemoglobin
+# Add counts to the plot:
+
+Hb_counts_df <- df %>%
+  filter(Biomarker == "Hb",
+         !is.na(Value)) %>%
+  count(Day, Surgery)
+
+ymin_Hb <- min(df$Value[df$Biomarker == "Hb"], na.rm = TRUE)
+
+
+
+Hb_plot <- df %>% 
+  filter(Biomarker == "Hb") %>%
+  ggplot(aes(x = as.factor(Day), y = Value, fill = Surgery)) +
+  
+  geom_boxplot(
+    position = position_dodge(width = 0.8) # boxplots beside each other 
+    )+
+  labs(#title = "Hb: Robotic vs Laparoscopic",
+       x = "Days Post Op",
+       y = "Hb (g/dL)")+
+  
+  theme_bw()+
+  scale_fill_manual(values = c("Laparoscopic" = "grey40",
+                               "Robotic" = "grey75")) +
+  scale_color_manual(values = c("Laparoscopic" = "grey40",
+                                "Robotic" = "grey75"))+
+  geom_text(data = Hb_counts_df,
+            aes(x=as.factor(Day),
+                y = ymin_Hb,
+                label = paste0("n=", n),
+                color = Surgery),
+            
+                position = position_dodge(width = 0.7),
+                vjust = 1.5,
+                show.legend = FALSE,
+                size = 3,
+                inherit.aes = FALSE) # only uses x and y defined in geom_text
+
+Hb_plot
+  
+
+
+# Plot change vs baseline 
+# Add counts to the plot
+Hb_change_counts_df <- df %>%
+  filter(
+    Biomarker == "Hb",
+    !is.na(change_from_baseline)
+  ) %>%
+  count(Day, Surgery)
+
+change_ymin_Hb <- min(df$change_from_baseline[df$Biomarker == "Hb"], na.rm = TRUE)
+
+
+change_Hb_plot <- df %>% 
+  filter(Biomarker == "Hb") %>%
+  ggplot(aes(x = as.factor(Day), y = change_from_baseline, fill = Surgery)) +
+  
+  geom_boxplot(
+    position = position_dodge(width = 0.8) # boxplots beside each other 
+    )+
+  labs(title = "Change from baseline Hb: Robotic vs Laparoscopic",
+       x = "Days Post Op",
+       y = "Hb (g/dL)")+
+  
+  theme_bw()+
+  
+  geom_text(data = Hb_change_counts_df,
+            aes(x=as.factor(Day),
+                y = change_ymin_Hb,
+                label = paste0("n=", n),
+                color = Surgery),
+            
+                position = position_dodge(width = 0.7),
+                vjust = 1.5,
+                show.legend = FALSE,
+                size = 3,
+                inherit.aes = FALSE) # only uses x and y defined in geom_text
+
+#change_Hb_plot
+
+
+ 
+```
+
+
+```{r}
+# Mixed effects model
+
+hb_df <- df %>% filter(Biomarker == "Hb")
+
+
+# Interaction 
+model_hb <- lme(fixed  = Value ~ Surgery * factor(Day),
+  random = ~ 1 | MRN,
+  data   = hb_df,
+  na.action = na.exclude)
+
+
+
+# Check the Residuals
+hb_resid <- resid(model_hb, type = "normalized")
+
+
+hb_resid %>% hist(breaks = 30,
+     main = "Hb - Standardised Residuals",
+     xlab = "Standardised residual")
+
+qqnorm(hb_resid)
+qqline(hb_resid)
+
+
+# Anderson Darling test - pvalue<0.05 ie reject H0, ie deviation from normal
+ad.test(model_hb$residuals)
+
+
+# Scatterplot of residuals vs fitted 
+# Create a df
+# Residuals = observed - fitted
+# Standard residuals divided by residual SD
+
+hb_fits <- data.frame("observedY" = hb_df$Value, 
+                   "fittedY" = fitted(model_hb), 
+                   "residuals" = resid(model_hb), 
+                   "stand.residuals"= resid(model_hb)/summary(model_hb)$sigma)
+
+#hb_fits[1:3, ]
+
+Residuals vs fitted plot
+
+hb_fits %>% ggplot(aes(x = fittedY, y = residuals)) +geom_point()+geom_hline(yintercept = 0)+
+  labs( x = "Fitted Hb", y = "Residuals", title = "Residuals vs Fitted")
+
+
+
+```
+
+```{r}
+# Log transform response variable - Hb
+log_model_hb <- lme(log(Value) ~ Surgery * factor(Day),
+  random = ~ 1 | MRN,
+  data   = hb_df,
+  na.action = na.exclude)
+
+
+
+
+# Check assumptions
+log_hb_resid <- resid(log_model_hb, type = "normalized")
+
+log_hb_resid %>% hist(breaks = 30,
+     main = "log(Hb) - Standardised Residuals",
+     xlab = "Standardised residual")
+
+qqnorm(log_hb_resid)
+qqline(log_hb_resid)
+
+# Scatterplot of residuals vs fitted
+hb_fits2 <- data.frame(
+  fitted = fitted(log_model_hb),
+  resid  = resid(log_model_hb, type = "normalized")
+)
+
+hb_fits2 %>% ggplot(aes(x = fitted, y = resid)) +
+  geom_point(alpha = 0.4) +
+  geom_hline(yintercept = 0)
+
+
+```
+
+
+```{r}
+# Hb
+hb_coef_df <- tidy(log_model_hb,
+                   effects = "fixed",
+                   conf.int = TRUE)
+
+
+# exponentiate (log(response))
+hb_coef_exp <- hb_coef_df %>%
+  mutate(estimate = exp(estimate),
+         conf.low = exp(conf.low),
+         conf.high = exp(conf.high))
+
+# type = "response" back transforms from log scale
+# >1 rob higher. <1 rob lower
+
+# Estimated marginal means
+hb_emm <- emmeans(log_model_hb,
+                   ~ Surgery | Day,
+                   type = "response")
+
+hb_means_table <- summary(hb_emm, infer = TRUE) %>%
+  as.data.frame() %>%
+  select(Surgery, Day, response, SE, lower.CL, upper.CL) %>%
+  rename(Mean = response,
+         `Standard Error` = SE,
+         `95% CI Lower` = lower.CL,
+         `95% CI Upper` = upper.CL) %>%
+  mutate(across(where(is.numeric),
+                ~ round(.x, 3)))
+
+
+# Ratios: pairs
+hb_ratio_table <- pairs(hb_emm) %>%
+  summary(infer = TRUE, type = "response") %>%
+  as.data.frame() %>%
+  select(Day,
+         contrast,
+         ratio,
+         SE,
+         lower.CL,
+         upper.CL,
+         p.value) %>%
+  rename(`Ratio (Robotic/Laparoscopic)` = ratio,
+         `Contrast` = contrast,
+         `Standard Error` = SE,
+         `95% CI Lower` = lower.CL,
+         `95% CI Upper` = upper.CL,
+         `P-value` = p.value) %>%
+  mutate(across(where(is.numeric), 
+               ~ round(.x, 3)))
+
+
+```
+
+```{r}
+knitr::kable(hb_means_table,
+             caption = "Estimated geometric mean Haemoglobin by surgery and postoperative day.")
+
+knitr::kable(hb_ratio_table,
+             caption = "Table 2. Ratio of geometric mean Haemoglobin (Robotic/Laparoscopic) by postoperative day.")
+```
+
+
+
+### Albumin
+
+```{r, fig.width=10, fig.asp=0.5}
+
+# Add counts to the plot:
+alb_counts_df <- df %>%
+  filter(Biomarker == "Albumin",
+         !is.na(Value)) %>%
+  count(Day, Surgery)
+
+ymin_alb <- min(df$Value[df$Biomarker == "Albumin"], na.rm = TRUE)
+
+
+
+alb_plot <- df %>% 
+  filter(Biomarker == "Albumin") %>%
+  ggplot(aes(x = as.factor(Day), y = Value, fill = Surgery)) +
+  
+  geom_boxplot(
+    position = position_dodge(width = 0.8) # boxplots beside each other 
+    )+
+  labs(#title = "Albumin: Robotic vs Laparoscopic",
+       x = "Days Post Op",
+       y = "Albumin (g/L)")+
+  
+  theme_bw()+
+  scale_fill_manual(values = c("Laparoscopic" = "grey40",
+                               "Robotic" = "grey75")) +
+  scale_color_manual(values = c("Laparoscopic" = "grey40",
+                                "Robotic" = "grey75"))+
+  geom_text(data = alb_counts_df,
+            aes(x=as.factor(Day),
+                y = ymin_alb,
+                label = paste0("n=", n),
+                color = Surgery),
+            
+                position = position_dodge(width = 0.7),
+                vjust = 1.5,
+                show.legend = FALSE,
+                size = 3,
+                inherit.aes = FALSE) # only uses x and y defined in geom_text
+
+alb_plot
+  
+
+
+
+# Plot change vs baseline 
+# Add counts to the plot
+alb_change_counts_df <- df %>%
+  filter(
+    Biomarker == "Albumin",
+    !is.na(change_from_baseline)
+  ) %>%
+  count(Day, Surgery)
+
+change_ymin_alb <- min(df$change_from_baseline[df$Biomarker == "Albumin"], na.rm = TRUE)
+
+
+change_alb_plot <- df %>% 
+  filter(Biomarker == "Albumin") %>%
+  ggplot(aes(x = as.factor(Day), y = change_from_baseline, fill = Surgery)) +
+  
+  geom_boxplot(
+    position = position_dodge(width = 0.8) # boxplots beside each other 
+    )+
+  labs(title = "Change from baseline Albumin: Robotic vs Laparoscopic",
+       x = "Days Post Op",
+       y = "Alnumin (g/L)")+
+  
+  theme_bw()+
+  
+  geom_text(data = alb_change_counts_df,
+            aes(x=as.factor(Day),
+                y = change_ymin_alb,
+                label = paste0("n=", n),
+                color = Surgery),
+            
+                position = position_dodge(width = 0.7),
+                vjust = 1.5,
+                show.legend = FALSE,
+                size = 3,
+                inherit.aes = FALSE) # only uses x and y defined in geom_text
+
+#change_alb_plot
+
+
+ 
+```
+
+```{r}
+# Albumin Mixed Effects Models
+
+alb_df <- df %>% filter(Biomarker == "Albumin")
+
+
+# Interaction 
+model_alb <- lme(fixed  = Value ~ Surgery * factor(Day),
+  random = ~ 1 | MRN,
+  data   = alb_df,
+  na.action = na.exclude)
+
+
+
+# Check the Residuals
+alb_resid <- resid(model_alb, type = "normalized")
+
+
+alb_resid %>% hist(breaks = 30,
+     main = "Albumin - Standardised Residuals",
+     xlab = "Standardised residual")
+
+qqnorm(alb_resid)
+qqline(alb_resid)
+
+
+# Anderson Darling test - pvalue<0.05 ie reject H0, ie deviation from normal
+ad.test(model_alb$residuals)
+
+
+# Scatterplot of residuals vs fitted 
+# Create a df
+# Residuals = observed - fitted
+# Standard residuals divided by residual SD
+
+alb_fits <- data.frame("observedY" = alb_df$Value, 
+                   "fittedY" = fitted(model_alb), 
+                   "residuals" = resid(model_alb), 
+                   "stand.residuals"= resid(model_alb)/summary(model_alb)$sigma)
+
+#alb_fits[1:3, ]
+
+# Residuals vs fitted plot
+
+alb_fits %>% ggplot(aes(x = fittedY, y = residuals)) +geom_point()+geom_hline(yintercept = 0)+
+  labs( x = "Fitted Albumin", y = "Residuals", title = "Residuals vs Fitted")
+
+
+
+```
+
+
+```{r}
+# Log transform response variable - Albumin
+log_model_alb <- lme(log(Value) ~ Surgery * factor(Day),
+  random = ~ 1 | MRN,
+  data   = alb_df,
+  na.action = na.exclude)
+
+
+
+
+# Check assumptions
+log_alb_resid <- resid(log_model_alb, type = "normalized")
+
+log_alb_resid %>% hist(breaks = 30,
+     main = "log(Albumin) - Standardised Residuals",
+     xlab = "Standardised residual")
+
+qqnorm(log_alb_resid)
+qqline(log_alb_resid)
+
+# Scatterplot of residuals vs fitted
+alb_fits2 <- data.frame(
+  fitted = fitted(log_model_alb),
+  resid  = resid(log_model_alb, type = "normalized")
+)
+
+alb_fits2 %>% ggplot(aes(x = fitted, y = resid)) +
+  geom_point(alpha = 0.4) +
+  geom_hline(yintercept = 0)
+
+
+
+```
+
+
+
+```{r}
+# Summary - Albumin
+
+alb_coef_df <- tidy(log_model_alb,
+                    effects = "fixed",
+                    conf.int = TRUE)
+
+
+# exponentiate (log(response))
+alb_coef_exp <- alb_coef_df %>%
+  mutate(estimate = exp(estimate),
+         conf.low = exp(conf.low),
+         conf.high = exp(conf.high))
+
+
+# type = "response" back transforms from log scale
+# >1 rob higher. <1 rob lower
+
+# Estimated marginal means
+alb_emm <- emmeans(log_model_alb,
+                   ~ Surgery | Day,
+                   type = "response")
+
+alb_means_table <- summary(alb_emm, infer = TRUE) %>%
+  as.data.frame() %>%
+  select(Surgery, Day, response, SE, lower.CL, upper.CL) %>%
+  rename(Mean = response,
+         `Standard Error` = SE,
+         `95% CI Lower` = lower.CL,
+         `95% CI Upper` = upper.CL) %>%
+  mutate(across(where(is.numeric),
+                ~ round(.x, 3)))
+
+
+# Ratios: pairs
+alb_ratio_table <- pairs(alb_emm) %>%
+  summary(infer = TRUE, type = "response") %>%
+  as.data.frame() %>%
+  select(Day,
+         contrast,
+         ratio,
+         SE,
+         lower.CL,
+         upper.CL,
+         p.value) %>%
+  rename(`Ratio (Robotic/Laparoscopic)` = ratio,
+         `Contrast` = contrast,
+         `Standard Error` = SE,
+         `95% CI Lower` = lower.CL,
+         `95% CI Upper` = upper.CL,
+         `P-value` = p.value) %>%
+  mutate(across(where(is.numeric), 
+               ~ round(.x, 3)))
+
+
+```
+
+```{r}
+knitr::kable(alb_means_table,
+             caption = "Estimated geometric mean Albumin by surgery and postoperative day.")
+
+knitr::kable(alb_ratio_table,
+             caption = "Table 2. Ratio of geometric mean Albumin (Robotic/Laparoscopic) by postoperative day.")
+```
+
+
+
+
+```{r}
+# Mean platelets - pre-op & day 1
+# Add counts to the plot:
+counts_df_pl <- df %>%
+  filter(Biomarker == "Platelets",
+         !is.na(Value)) %>%
+  count(Day, Surgery)
+
+ymin_pl <- min(df$Value[df$Biomarker == "Platelets"], na.rm = TRUE)
+
+
+pl_plot <- df %>% 
+  filter(Biomarker == "Platelets") %>%
+  ggplot(aes(x = as.factor(Day), y = Value, fill = Surgery)) +
+  
+  geom_boxplot(
+    position = position_dodge(width = 0.8) # boxplots beside each other 
+    )+
+  labs(#title = "Platelets: Robotic vs Laparoscopic",
+       x = "Days Post Op",
+       y = "Platelets (10^9/L)")+
+  
+  theme_bw()+
+  scale_fill_manual(values = c("Laparoscopic" = "grey40",
+                               "Robotic" = "grey75")) +
+  scale_color_manual(values = c("Laparoscopic" = "grey40",
+                                "Robotic" = "grey75"))+
+  
+  geom_text(data = counts_df_pl,
+            aes(x=as.factor(Day),
+                y = ymin_pl,
+                label = paste0("n=", n),
+                color = Surgery),
+                position = position_dodge(width = 0.7),
+                vjust = 1.5,
+                show.legend = FALSE,
+                size = 3,
+                inherit.aes = FALSE) # only uses x and y defined in geom_text
+
+ # pl_plot
+  
+
+
+
+
+
+# Plot change vs baseline 
+# Add counts to the plot
+counts_df_pl1 <- df %>%
+  filter(Biomarker == "Platelets",
+         !is.na(change_from_baseline)) %>%
+  count(Day, Surgery)
+
+change_ymin_pl <- min(df$change_from_baseline[df$Biomarker == "Platelets"], na.rm = TRUE)
+
+
+change_pl_plot <- df %>% 
+  filter(Biomarker == "Platelets") %>%
+  ggplot(aes(x = as.factor(Day), y = change_from_baseline, fill = Surgery)) +
+  
+  geom_boxplot(
+    position = position_dodge(width = 0.8) # boxplots beside each other 
+    )+
+  labs(title = "Change from baseline Platelets: Robotic vs Laparoscopic",
+       x = "Days Post Op",
+       y = "Platelets (10^9/L)")+
+  
+  theme_bw()+
+  
+  geom_text(data = counts_df_pl1,
+            aes(x=as.factor(Day),
+                y = change_ymin_pl,
+                label = paste0("n=", n),
+                color = Surgery),
+            
+                position = position_dodge(width = 0.7),
+                vjust = 1.5,
+                show.legend = FALSE,
+                size = 3,
+                inherit.aes = FALSE) # only uses x and y defined in geom_text
+
+#change_pl_plot
+
+```
+
+```{r}
+# pl_df <- df %>% filter(Biomarker == "Platelets")
+
+
+# Interaction 
+# model_pl <- lme(fixed  = Value ~ Surgery * factor(Day),
+#   random = ~ 1 | MRN,
+#   data   = pl_df,
+#   na.action = na.exclude)
+
+# # Check the Residuals
+# pl_resid <- resid(model_pl, type = "normalized")
+# 
+# 
+# pl_resid %>% hist(breaks = 30,
+#       main = "Platelets - Standardised Residuals",
+#       xlab = "Standardised residual")
+# 
+#  qqnorm(pl_resid)
+#  qqline(pl_resid)
+# 
+# 
+# # Anderson Darling test - pvalue<0.05 ie reject H0, ie deviation from normal
+#  ad.test(model_pl$residuals)
+# 
+# 
+# # Scatterplot of residuals vs fitted
+# # Create a df
+# # Residuals = observed - fitted
+# # Standard residuals divided by residual SD
+# 
+# pl_fits <- data.frame("observedY" = pl_df$Value, 
+#                    "fittedY" = fitted(model_pl), 
+#                    "residuals" = resid(model_pl), 
+#                    "stand.residuals"= resid(model_pl)/summary(model_pl)$sigma)
+# 
+# #alb_fits[1:3, ]
+# 
+# # Residuals vs fitted plot
+# 
+# pl_fits %>% ggplot(aes(x = fittedY, y = residuals)) +geom_point()+geom_hline(yintercept = 0)+
+#   labs( x = "Fitted Platelets", y = "Residuals", title = "Residuals vs Fitted")
+
+
+
+
+```
+
+```{r}
+# Log transform response variable - Platelets
+# log_model_pl <- lme(log(Value) ~ Surgery * factor(Day),
+#   random = ~ 1 | MRN,
+#   data   = pl_df,
+#   na.action = na.exclude)
+
+
+
+
+# # Check assumptions
+# log_pl_resid <- resid(log_model_pl, type = "normalized")
+# 
+# log_alb_resid %>% hist(breaks = 30,
+#      main = "log(Platelets) - Standardised Residuals",
+#      xlab = "Standardised residual")
+# 
+# qqnorm(log_pl_resid)
+# qqline(log_pl_resid)
+# 
+# # Scatterplot of residuals vs fitted
+# pl_fits2 <- data.frame(
+#   fitted = fitted(log_model_pl),
+#   resid  = resid(log_model_pl, type = "normalized")
+# )
+# 
+# pl_fits2 %>% ggplot(aes(x = fitted, y = resid)) +
+#   geom_point(alpha = 0.4) +
+#   geom_hline(yintercept = 0)
+
+
+```
+
+```{r}
+# Summary - Platelets
+# Summary of log(response) & interaction term S*D
+
+# pl_coef_df <- tidy(log_model_pl,
+#                     effects = "fixed",
+#                     conf.int = TRUE)
+# 
+# 
+# # exponentiate (log(response))
+# pl_coef_exp <- pl_coef_df %>%
+#   mutate(estimate = exp(estimate),
+#          conf.low = exp(conf.low),
+#          conf.high = exp(conf.high))
+
+
+# type = "response" back transforms from log scale
+# >1 rob higher. <1 rob lower
+# pl_output <- emmeans(log_model_pl, pairwise ~ Surgery | Day, type = "response") %>% 
+#   summary(infer = TRUE)
+
+# pl_coef_exp
+#pl_output
+
+
+
+```
+
+
+
+\newpage
+\pagebreak
+
+# Comparison of Post-operative Outcomes by Surgical Approach
+
+```{r}
+
+rob_df_diff <- rob_df %>%
+  slice(1:50) %>%      # only include patient rows
+  select('MRN', 
+         'Laparoscopic 0 Robotic 1 Open 2',
+         "LENGTH OF STAY", 
+         "Readmission within 30 days",
+         "Anastamotic leak 0 no 1 yes",
+         "MARGIN STATUS - 0 neg 1 pos",
+         "Nodal Yield (how many nodes positive/how many nodes total)",
+         "Stoma 0 no 1 yes")
+
+lap_df_diff <- lap_df %>% 
+  slice(1:150) %>% 
+  select('MRN', 
+         'Laparoscopic 0 Robotic 1 Open 2',
+         "LENGTH OF STAY", 
+         "Readmission within 30 days",
+         "Anastamotic leak 0 no 1 yes",
+         "MARGIN STATUS - 0 neg 1 pos",
+         "Nodal Yield (how many nodes positive/how many nodes total)",
+         "Stoma 0 no 1 yes")
+
+
+combined_df_diff <- bind_rows(rob_df_diff, lap_df_diff)
+
+combined_df_diff <- combined_df_diff %>%
+  rename(Surgery = 'Laparoscopic 0 Robotic 1 Open 2',
+         los = "LENGTH OF STAY", 
+         readmit = "Readmission within 30 days",
+         a_leak = "Anastamotic leak 0 no 1 yes",
+         margin_s = "MARGIN STATUS - 0 neg 1 pos",
+         nodal_y = "Nodal Yield (how many nodes positive/how many nodes total)",
+         stoma = "Stoma 0 no 1 yes")
+
+
+
+combined_df_diff <- combined_df_diff %>% mutate(Surgery = as.factor(Surgery),
+                                                los = as.numeric(los),
+                                                Surgery = dplyr::recode(Surgery,
+                                                                        "0" = "Laparoscopic",
+                                                                        "1" = "Robotic")) %>% mutate(
+                                                                          los = as.numeric(los),
+                                                                          readmit = as.factor(readmit),
+                                                                          a_leak = as.factor(a_leak),
+                                                                          margin_s = as.factor(margin_s),
+                                                                          stoma = as.factor(stoma))
+                                                
+                                            
+```
+
+```{r}
+# Examining missing data 
+# last observation 
+last_day <- df %>% filter(!is.na(Value)) %>% 
+  group_by(MRN, Surgery) %>%
+  summarise(last_day = max(Day),
+            .groups = "drop")
+
+# patients remaining at each day 
+remaining_tbl <- last_day %>%
+  group_by(Surgery) %>%
+  summarise(total_patients = n(),
+            Day1_remaining = sum(last_day >= 1),
+            Day3_remaining = sum(last_day >= 3),
+            Day5_remaining = sum(last_day >= 5),
+            Day7_remaining = sum(last_day >= 7),
+            .groups = "drop") %>%
+  
+  tidyr::pivot_longer(cols = starts_with("Day"),
+                      names_to = "Day",
+                      values_to = "remaining") %>%
+  mutate(Day = as.numeric(gsub("Day([0-9]+)_remaining", "\\1", Day)),
+         perc_remaining = round(100 * remaining / total_patients, 2),
+         perc_discharged = round(100 - perc_remaining, 2))
+
+
+# missingness by day 
+missing_tbl <- df %>%
+  group_by(Surgery, Day) %>%
+  summarise(total = n_distinct(MRN),
+            observed = n_distinct(MRN[!is.na(Value)]),
+            perc_missing = round(100 * (total - observed) / total, 2),
+            .groups = "drop")
+
+
+# comparison table 
+comparison_tbl <- remaining_tbl %>%
+  left_join(missing_tbl %>%
+              select(Surgery, Day, perc_missing),
+            by = c("Surgery", "Day")) %>%
+  arrange(Surgery, Day)
+
+comparison_tbl <- comparison_tbl %>%
+  mutate(excess_missing = round(perc_missing - perc_discharged, 2))
+
+comparison_tbl
+
+
+comparison_tbl %>% select(Surgery, Day, excess_missing)
+
+
+
+
+
+
+```
+
+
+
+
+
+
+```{r}
+# continuous outcomes
+# LENGTH OF STAY (los)
+
+# remove missing values 
+# combined_df_diff %>% filter(is.na(los)) %>% summarise(n = n())
+combined_df_diff2 <- combined_df_diff %>%
+  filter(!is.na(los), !is.na(Surgery))
+
+
+los_lm <- lm(los ~ Surgery, data = combined_df_diff2)
+#summary(los_lm)
+#confint(los_lm)
+
+# residual diagnostics
+los_resid <- resid(los_lm)
+los_std_resid <- rstandard(los_lm)
+
+ los_std_resid %>% hist(breaks = 30,
+      main = "Length of Stay - Standardised Residuals",
+      xlab = "Standardised residual")
+
+ qqnorm(los_std_resid)
+ qqline(los_std_resid)
+
+# Scatterplot of residuals vs fitted
+# Create a df
+# Residuals = observed - fitted
+# Standard residuals divided by residual SD
+
+fits <- data.frame("observedY" = combined_df_diff2$los,
+                   "fittedY" = fitted(los_lm),
+                   "residuals" = resid(los_lm),
+                   "stand.residuals"= rstandard(los_lm))
+
+# fits[1:3, ]
+
+# Residuals vs fitted plot
+
+fits %>% ggplot(aes(x = fittedY, y = residuals)) +
+  geom_point() +
+  geom_hline(yintercept = 0) +
+  labs(x = "Fitted Length of Stay",
+       y = "Residuals",
+       title = "Residuals vs Fitted")
+
+
+
+
+
+# Log transform the response variable los
+log_los_lm <- lm(log(los) ~ Surgery, data = combined_df_diff2)
+
+# residual diagnostics
+log_los_resid <- resid(log_los_lm)
+log_los_std_resid <- rstandard(log_los_lm)
+
+log_los_std_resid %>% hist(breaks = 30,
+     main = "log(Length of Stay) - Standardised Residuals",
+     xlab = "Standardised residual")
+
+qqnorm(log_los_std_resid)
+qqline(log_los_std_resid)
+
+# Scatterplot of residuals vs fitted
+# Create a df
+# Residuals = observed - fitted
+# Standard residuals divided by residual SD
+
+ fits <- data.frame("observedY" = log(combined_df_diff2$los),
+                    "fittedY" = fitted(log_los_lm),
+                    "residuals" = resid(log_los_lm),
+                    "stand.residuals"= rstandard(log_los_lm))
+
+ # fits[1:3, ]
+
+ # Residuals vs fitted plot
+
+ fits %>% ggplot(aes(x = fittedY, y = residuals)) +
+   geom_point() +
+   geom_hline(yintercept = 0) +
+   labs(x = "Fitted log(Length of Stay)",
+        y = "Residuals",
+        title = "Residuals vs Fitted")
+
+
+
+
+
+summary(log_los_lm)
+confint(log_los_lm)
+exp(coef(log_los_lm))
+exp(confint(log_los_lm))
+
+
+# Keep only correctly coded Surgery values (0 and 1)
+df_filtered <- combined_df_diff %>%
+  filter(!is.na(Surgery),
+         Surgery %in% c("Laparoscopic", "Robotic")) %>%
+  droplevels()
+
+ table(df_filtered$Surgery)
+
+# Wilcoxon rank-sum / Mann-Whitney U test - diference in median - non-parametric
+# Check normality/skewdness
+hist(df_filtered$los)
+qqnorm(df_filtered$los)
+qqline(df_filtered$los)
+
+wilcox.test(los ~ Surgery, data = df_filtered)
+
+
+df_filtered %>% group_by(Surgery) %>%
+  summarise(n = n(),
+            median_los = round(median(los, na.rm = TRUE), 2),
+            IQR_los = round(IQR(los, na.rm = TRUE), 2),
+            mean_los = round(mean(los, na.rm = TRUE), 2))
+
+
+
+```
+
+
+
+```{r}
+# classification - logistic: readmit, a_leak, margin_s, stoma
+# Remove missing values
+# If "N/A" regarded as 0
+
+# recode readmit                                                
+df_readmit <- combined_df_diff %>%
+  filter(Surgery %in% c("Laparoscopic", "Robotic")) %>%
+  droplevels() %>%
+  mutate(readmit_raw = readmit,
+         readmit_clean = trimws(tolower(as.character(readmit_raw))), # yes 1. tolower case
+         readmit = case_when(
+           is.na(readmit_raw) ~ 0,
+           grepl("yes", readmit_clean) ~ 1,
+           readmit_clean == "1" ~ 1,
+           TRUE ~ 0), # else, none of the other conditions matched TRUE ~ 0
+         readmit = as.factor(readmit))
+
+# How many patients readmitted                           
+table(df_readmit$Surgery, df_readmit$readmit)
+table(df_readmit$readmit)
+
+# fit model
+readmit_glm <- glm(readmit ~ Surgery, data = df_readmit, family = binomial) 
+summary(readmit_glm)
+
+# odds ratio
+exp(coef(readmit_glm))
+
+# CI
+exp(confint(readmit_glm))
+
+tab <- table(df_readmit$Surgery, df_readmit$readmit)
+ chisq.test(tab, correct = FALSE)
+  fisher.test(tab)
+
+
+
+
+ # a_leak = "Anastamotic leak 0 no 1 yes" - only 2 events 
+df_leak <- combined_df_diff %>%
+   mutate(a_leak_raw = a_leak,
+          a_leak_clean = trimws(tolower(as.character(a_leak_raw))),
+     
+     a_leak = case_when(
+       grepl("yes", a_leak_clean) ~ 1,
+       grepl("\\b1\\b", a_leak_clean) ~ 1, # 1 on its own ie not 10
+       a_leak_clean %in% c("0", "n/a", "no") ~ 0,
+       TRUE ~ NA_real_), 
+     a_leak = factor(a_leak))
+ 
+ table(combined_df_diff$Surgery, combined_df_diff$a_leak)
+ table(combined_df_diff$a_leak)
+ 
+ 
+ # a_leak has 74 missing values explicity remove the missing
+  # pvalue>0.05, no evidence of an association
+ 
+  tab2 <- table(df_leak$Surgery, df_leak$a_leak)
+  
+ # tab2
+  fisher.test(tab2)
+
+
+
+
+# Margin Status - low event rate
+  table(combined_df_diff$Surgery, combined_df_diff$margin_s)
+# Remove NAs
+df_margin_s <- combined_df_diff %>%
+  filter(!is.na(Surgery), !is.na(margin_s))
+
+tab3 <- table(df_margin_s$Surgery, df_margin_s$margin_s)
+ 
+# only 3 events 
+ # tab3
+fisher.test(tab3)
+
+```
+
+
+```{r}
+# Nodal yield 
+# extract numbers 
+
+df_nodal <- combined_df_diff %>%
+  filter(!is.na(Surgery), !is.na(nodal_y)) %>%
+  mutate(positive = as.numeric(str_extract(nodal_y, "^[0-9]+")),           # extract numbers
+         total = as.numeric(str_extract(nodal_y, "(?<=/)[0-9]+"))) %>%
+  filter(!is.na(positive), !is.na(total), total > 0)
+
+df_nodal <- df_nodal %>%
+  mutate(prop_positive = positive / total)
+
+# response - counts of success and failures
+# binomial: no of successes out of a fixed number of trials
+# cbind(successes, failures)
+nodal_glm <- glm(cbind(positive, total - positive) ~ Surgery,
+                 family = binomial,
+                 data = df_nodal)
+
+ # summary(nodal_glm)
+ # confint(nodal_glm)
+ # exp(coef(nodal_glm))
+ # exp(confint(nodal_glm))
+
+
+
+ df_nodal %>% filter(Surgery == "Robotic") %>%
+    summarise(n_positive_cases = sum(positive > 0))
+
+
+  df_nodal %>% filter(Surgery == "Laparoscopic") %>%
+    summarise(n_positive_cases = sum(positive > 0))
+
+ # check overdispersion
+deviance(nodal_glm) / df.residual(nodal_glm)
+
+
+
+
+
+
+# comparison of total nodes extracted only - based on clinical discussion
+
+nodal_total_glm <- glm(total ~ Surgery, 
+                       family = quasipoisson, 
+                       data = df_nodal)
+# overdispersion 
+# var>mean, model expects var=mean, ie use quasipoisson
+deviance(nodal_total_glm) / df.residual(nodal_total_glm)
+
+
+
+# residual diagnostics
+nodal_resid <- resid(nodal_total_glm, type = "deviance")
+nodal_std_resid <- rstandard(nodal_total_glm)
+
+ nodal_std_resid %>% hist(breaks = 30,
+      main = "Nodal Yield - Standardised Residuals",
+      xlab = "Standardised residual")
+
+
+# Scatterplot of residuals vs fitted
+# Create a df
+ # Residuals = observed - fitted
+ # Standard residuals divided by residual SD
+
+ fits <- data.frame("observedY" = df_nodal$total, 
+                    "fittedY" = fitted(nodal_total_glm), 
+                    "residuals" = resid(nodal_total_glm, type = "deviance"), 
+                    "stand.residuals"= rstandard(nodal_total_glm))
+ 
+ # fits[1:3, ]
+ 
+ # Residuals vs fitted plot
+ 
+ fits %>% ggplot(aes(x = fittedY, y = residuals)) +
+   geom_point() +
+   geom_hline(yintercept = 0) +
+   labs(x = "Fitted Nodal Yield",
+        y = "Residuals",
+        title = "Residuals vs Fitted")
+
+
+ summary(nodal_total_glm)
+ confint(nodal_total_glm)
+ exp(coef(nodal_total_glm))
+ exp(confint(nodal_total_glm))
+
+```
+
+
+Example of how the statistical analysis results for this project were reported:
+
+- Length of Stay
+
+A Wilcoxon rank-sum test was performed to compare length of stay between the robotic and laparoscopic surgery groups due to the positively skewed distribution of the outcome. There was [no evidence/evidence] of a difference between the groups (p = XXX). In the robotic group, the median length of stay was XXX days and the mean was XXX days. In the laparoscopic group, the median length of stay was XXX days and the mean was XXX days.
+
+A linear regression model using log-transformed length of stay as the outcome was also fitted. Patients undergoing robotic surgery had a [higher/lower] geometric mean length of stay compared to those undergoing laparoscopic surgery (ratio of geometric means = XXX, 95% CI: XXX–XXX, p = XXX). This indicates [a statistically significant difference between the surgical groups/no statistically significant difference between the groups].
+
+
+# Patient Demographics
+
+```{r}
+rob_df_demo <- rob_df %>%
+  slice(1:50) %>%      # only include patient rows
+  select('MRN', 
+         'Laparoscopic 0 Robotic 1 Open 2',
+         "Age",
+         "Gender (M=1 F=0)",
+         "Rectal cancer (0 no 1 yes)",
+         "Neo Adj (0 no 1 yes)",
+         "Adj (0 no 1 yes)")
+
+lap_df_demo <- lap_df %>% 
+  slice(1:150) %>% 
+  select('MRN', 
+         'Laparoscopic 0 Robotic 1 Open 2',
+         "Age",
+         "Gender (M=1 F=0)",
+         "Rectal cancer (0 no 1 yes)",
+         "Neo Adj (0 no 1 yes)",
+         "Adj (0 no 1 yes)")
+
+
+combined_df_demo <- bind_rows(rob_df_demo, lap_df_demo)
+
+combined_df_demo <- combined_df_demo %>%
+  rename(Surgery = 'Laparoscopic 0 Robotic 1 Open 2')
+
+
+
+combined_df_demo <- combined_df_demo %>%
+  mutate(Surgery = factor(Surgery),
+         Surgery = dplyr::recode(Surgery, "0" = "Laparoscopic", "1" = "Robotic"),
+         Age = as.numeric(Age),
+         `Gender (M=1 F=0)` = as.factor(`Gender (M=1 F=0)`),                      # use back ticks not quotation marks
+         `Rectal cancer (0 no 1 yes)` = as.factor(`Rectal cancer (0 no 1 yes)`),
+         `Neo Adj (0 no 1 yes)` = as.factor(`Neo Adj (0 no 1 yes)`),
+         `Adj (0 no 1 yes)` = as.factor(`Adj (0 no 1 yes)`))
+
+
+# Age: continuous 
+# Welch two sample ttest: groups are unequal in size ie variances may differ
+age_test <- t.test(Age ~ Surgery, data = combined_df_demo)
+
+# Summary stats
+age_sum <- combined_df_demo %>%
+  group_by(Surgery) %>%
+  summarise(Mean = mean(Age, na.rm = TRUE),
+            SD = sd(Age, na.rm = TRUE),
+            .groups = "drop")
+
+
+# Gender: Binary. Is the distribution of M & F the same in both Surgeries. H0 independent/no association
+# table counts every combination of Surgery and Gender
+tab <- table(combined_df_demo$Surgery,
+             combined_df_demo$`Gender (M=1 F=0)`)
+
+# chisq.test(tab, correct = FALSE)
+gender_pvalue <- chisq.test(tab, correct = FALSE)$p.value
+
+gender_sum <- combined_df_demo %>%
+  group_by(Surgery) %>%
+  summarise(Male = sum(`Gender (M=1 F=0)` == 1, na.rm = TRUE),
+            Female = sum(`Gender (M=1 F=0)` == 0, na.rm = TRUE),
+            Total = n(),
+            .groups = "drop") %>%
+  mutate(Male_Percent = round(100 * Male / Total, 1),
+         Female_Percent = round(100 * Female / Total, 1),
+         Male_Display = paste0(Male, " (", Male_Percent, "%)"),
+         Female_Display = paste0(Female, " (", Female_Percent, "%)"))
+
+gender_sum
+
+# Rectal cancers: catagorical
+tab2 <- table(combined_df_demo$Surgery,
+              combined_df_demo$`Rectal cancer (0 no 1 yes)`)
+
+#chisq.test(tab2)
+rec_pvalue <- chisq.test(tab2, correct = FALSE)$p.value
+
+rec_sum <- combined_df_demo %>%
+  group_by(Surgery) %>%
+  summarise(Rectal_cancer = sum(`Rectal cancer (0 no 1 yes)` == 1, na.rm = TRUE),
+            Total = n(),
+            .groups = "drop") %>%
+  mutate(Percent = round(100 * Rectal_cancer / Total, 1),
+         Display = paste0(Rectal_cancer, " (", Percent, "%)"))
+
+rec_sum
+
+
+# Neoadjuvant: 0 or 1
+tab3 <- table(combined_df_demo$Surgery,
+              combined_df_demo$`Neo Adj (0 no 1 yes)`)
+
+#chisq.test(tab3)
+neo_pvalue <- chisq.test(tab3, correct = FALSE)$p.value
+
+neo_sum <- combined_df_demo %>%
+  group_by(Surgery) %>%
+  summarise(Neoadj = sum(`Neo Adj (0 no 1 yes)` == 1, na.rm = TRUE),
+            Total = n(),
+            .groups = "drop") %>%
+  mutate(Percent = round(100 * Neoadj / Total, 1),
+         Display = paste0(Neoadj, " (", Percent, "%)"))
+
+neo_sum
+
+
+
+# Adjuvant: 0 or 1
+tab4 <- table(combined_df_demo$Surgery,
+              combined_df_demo$`Adj (0 no 1 yes)`)
+
+#chisq.test(tab4)
+adj_pvalue <- chisq.test(tab4, correct = FALSE)$p.value
+
+adj_sum <- combined_df_demo %>%
+  group_by(Surgery) %>%
+  summarise(Adj = sum(`Adj (0 no 1 yes)` == 1, na.rm = TRUE),
+            Total = n(),
+            .groups = "drop") %>%
+  mutate(Percent = round(100 * Adj / Total, 1),
+         Display = paste0(Adj, " (", Percent, "%)"))
+
+adj_sum
+
+
+# Demographic table
+baseline_table <- tibble(Characteristic = c(
+  "Age, mean ± SD",
+  "Male, n (%)",
+  "Female, n (%)",
+  "Rectal cancer, n (%)",
+  "Neoadjuvant therapy, n (%)",
+  "Adjuvant therapy, n (%)"),
+
+  `Laparoscopic (n=150)` = c(sprintf("%.1f ± %.1f", # formatting # mean +/- SD
+                                     age_sum$Mean[age_sum$Surgery == "Laparoscopic"],
+                                     age_sum$SD[age_sum$Surgery == "Laparoscopic"]),
+                             gender_sum$Male_Display[gender_sum$Surgery == "Laparoscopic"],
+                             gender_sum$Female_Display[gender_sum$Surgery == "Laparoscopic"],
+                             rec_sum$Display[rec_sum$Surgery == "Laparoscopic"],
+                             neo_sum$Display[neo_sum$Surgery == "Laparoscopic"],
+                             adj_sum$Display[adj_sum$Surgery == "Laparoscopic"]),
+
+  `Robotic (n=50)` = c(sprintf("%.1f ± %.1f",
+                               age_sum$Mean[age_sum$Surgery == "Robotic"],
+                               age_sum$SD[age_sum$Surgery == "Robotic"]),
+                       gender_sum$Male_Display[gender_sum$Surgery == "Robotic"],
+                       gender_sum$Female_Display[gender_sum$Surgery == "Robotic"],
+                       rec_sum$Display[rec_sum$Surgery == "Robotic"],
+                       neo_sum$Display[neo_sum$Surgery == "Robotic"],
+                       adj_sum$Display[adj_sum$Surgery == "Robotic"]),
+
+  `P-value` = c(round(age_test$p.value, 3),
+                round(gender_pvalue, 3),
+                "", # leave female blank
+                round(rec_pvalue, 3),
+                round(neo_pvalue, 3),
+                round(adj_pvalue, 3)))
+
+
+```
+
+
+Example of how the statistical analysis results for this project were reported:
+
+Welch two-sample t-tests and chi-squared tests were used to compare baseline demographic and clinical characteristics between the robotic and laparoscopic surgery groups, as shown in the table below. There was [no evidence/evidence] of statistically significant differences between the groups for any of the variables examined. 
+
+```{r}
+knitr::kable(baseline_table,
+             caption = "Patient Demographics")
+```
+
+
+\newpage
+
+# Analysis of Complications
+
+```{r}
+# Reading in the data - all including comps
+setwd("~/Clinical Research/R")
+rm(rob_df_all)
+rm(lap_df_all)
+rob_df_all <- read_csv("Data/All Rob stats - Lap v Robotic SIRS.csv")
+lap_df_all <- read_csv("Data/All Lap stats - Lap v Robotic SIRS.csv")
+
+rob_df_comp <- rob_df_all %>% 
+  slice(1:112) %>%      # only include patient rows
+  select('MRN',
+         'Laparoscopic 0 Robotic 1 Open 2',
+         'Return to Theatre during admission',
+         'Anastamotic leak 0 no 1 yes',
+         'Readmission within 30 days',
+         'Stoma 0 no 1 yes')
+
+
+lap_df_comp <- lap_df_all %>% slice(1:206) %>% 
+  select('MRN',
+         'Laparoscopic 0 Robotic 1 Open 2',
+         'Return to Theatre during admission',
+         'Anastamotic leak 0 no 1 yes',
+         'Readmission within 30 days',
+         'Stoma 0 no 1 yes')
+
+combined_df_all <- bind_rows(rob_df_comp, lap_df_comp)
+
+combined_df_all <- combined_df_all %>% 
+  rename(Surgery = `Laparoscopic 0 Robotic 1 Open 2`,
+         return_theatre = 'Return to Theatre during admission',
+         a_leak_all = 'Anastamotic leak 0 no 1 yes',
+         readmit_all = 'Readmission within 30 days',
+         stoma_all = 'Stoma 0 no 1 yes') %>% 
+  mutate(Surgery = as.factor(Surgery),
+         Surgery = dplyr::recode(Surgery, "0" = "Laparoscopic", "1" = "Robotic"),
+         return_theatre = as.factor(return_theatre),
+         a_leak_all = as.factor(a_leak_all),
+         readmit_all = as.factor(readmit_all),
+         stoma_all = as.factor(stoma_all))
+
+combined_df_all <- combined_df_all %>%
+  filter(Surgery %in% c("Laparoscopic", "Robotic")) %>% 
+  droplevels()
+
+
+# combined_df_all %>%
+  # count(Surgery)
+
+# Return to Theatre during admission
+# To see what values are present
+ table(combined_df_all$return_theatre, combined_df_all$Surgery, useNA = "ifany") # show NAs if there are any
+ 
+
+return_theatre_df <- combined_df_all %>%
+  mutate(return_theatre_raw = return_theatre,
+    return_theatre = case_when(
+    grepl("^0", as.character(return_theatre)) ~ "0", #if it starts with 0 make it a 0
+    grepl("^1", as.character(return_theatre)) ~ "1",
+    TRUE ~ as.character(return_theatre)), # leave rest as they are 
+    return_theatre = factor(return_theatre, levels = c("0", "1"))) %>%
+  filter(!is.na(return_theatre)) # remove missing
+
+
+ # table(return_theatre_df$return_theatre, useNA = "ifany")
+tab_return_theatre <-  table(return_theatre_df$Surgery, return_theatre_df$return_theatre)
+
+
+ # tab_return_theatre
+fisher.test(tab_return_theatre) # low no of events 
+
+# Fit logistic regression model
+glm_return_theatre <- glm(return_theatre ~  Surgery, 
+                          family = binomial, 
+                          data = return_theatre_df)
+
+summary(glm_return_theatre)
+# odds ratio
+exp(coef(glm_return_theatre))
+# CI
+exp(confint(glm_return_theatre))
+
+
+
+# Anastamotic leak 0 no 1 yes
+table(combined_df_all$a_leak_all, combined_df_all$Surgery, useNA = "ifany")
+
+
+a_leak_all_df <- combined_df_all %>%
+  mutate(a_leak_raw = a_leak_all,
+         a_leak_all = case_when(grepl("^0", as.character(a_leak_all)) ~ "0",
+                                grepl("^1", as.character(a_leak_all)) ~ "1",
+                                tolower(as.character(a_leak_all)) %in% c("n/a", "na") ~ "0",
+                                TRUE ~ as.character(a_leak_all)),
+         a_leak_all = factor(a_leak_all, levels = c("0", "1")))
+
+table(a_leak_all_df$a_leak_all, combined_df_all$Surgery, useNA = "ifany")
+
+tab_a_leak_all <-  table(a_leak_all_df$Surgery, a_leak_all_df$a_leak_all)
+ tab_a_leak_all
+ fisher.test(tab_a_leak_all)
+
+# Fit logistic regression model
+glm_a_leak_all <- glm(a_leak_all ~  Surgery, 
+                          family = binomial, 
+                          data = a_leak_all_df)
+
+summary(glm_a_leak_all)
+# odds ratio
+exp(coef(glm_a_leak_all))
+# CI
+exp(confint(glm_a_leak_all))
+
+
+
+    
+# Readmission within 30 days
+table(combined_df_all$readmit_all, combined_df_all$readmit_all, useNA = "ifany")
+
+readmit_all_df <- combined_df_all %>%
+  mutate(
+    readmit_all_raw = readmit_all,
+    readmit_all = case_when(
+      grepl("^0", as.character(readmit_all)) ~ "0",
+      grepl("^1", as.character(readmit_all)) ~ "1",
+      grepl("^yes", tolower(as.character(readmit_all))) ~ "1",
+      tolower(as.character(readmit_all)) %in% c("n/a", "na", "no") ~ "0",
+      TRUE ~ as.character(readmit_all)
+    ),
+    readmit_all = factor(readmit_all, levels = c("0", "1")))
+
+table(readmit_all_df$readmit_all, useNA = "ifany")
+
+tab_readmit_all <-  table(readmit_all_df$Surgery, readmit_all_df$readmit_all)
+tab_readmit_all
+chisq.test(tab_readmit_all, correct = FALSE)
+
+# Fit logistic regression model
+glm_readmit_all <- glm(readmit_all ~  Surgery, 
+                          family = binomial, 
+                          data = readmit_all_df)
+
+summary(glm_readmit_all)
+# odds ratio
+exp(coef(glm_readmit_all))
+# CI
+exp(confint(glm_readmit_all))
+
+
+
+
+# Stoma Occurence
+# To see what values are present
+table(combined_df_all$stoma_all, combined_df_all$Surgery, useNA = "ifany")
+# Some 0 have ? - remove the ?
+# Remove missing
+# If "NA" then regarded as 0
+df_stoma <- combined_df_all %>%
+  mutate(stoma_all = as.character(stoma_all),
+         stoma_all = sub("^\\?0$", "0", stoma_all), # substitute: sub(pattern, replacement, x)
+         stoma_all = ifelse(stoma_all == "N/A", "0", stoma_all),
+         stoma_all = factor(stoma_all)) %>%
+  filter(!is.na(Surgery)) %>% 
+    mutate(
+    stoma_all = factor(stoma_all, levels = c("0", "1")),
+    Surgery = factor(Surgery))
+
+# Check cleaned table
+table(df_stoma$Surgery, df_stoma$stoma_all, useNA = "ifany")
+
+
+ # pvalue>0.05, no evidence of an association
+
+tab4 <- table(df_stoma$Surgery, df_stoma$stoma_all)
+ 
+# Sufficient numbers so chi sq
+chisq.test(tab4, correct = FALSE)
+
+# fit model
+stoma_glm <- glm(stoma_all ~ Surgery, data = df_stoma, family = binomial) 
+ summary(stoma_glm)
+
+# odds ratio
+ exp(coef(stoma_glm))
+
+# CI
+ exp(confint(stoma_glm))
+
+
+```
+
+Example of how the statistical analysis results for this project were reported:
+
+- Return to Theatre During Admission Rates
+
+Fisher's exact test was performed to compare return to theatre during admission rates between the robotic and laparoscopic surgery groups because of the small number of events. A total of XX patients were returned to theatre during the study period. There was [no evidence/evidence] of a difference in return to theatre rates between the groups (pvalue = XXX). 
+
+Logistic regression was also used to assess the association. Patients undergoing robotic surgery had approximately XXX odds of returning to theatre during admission than those undergoing laparoscopic surgery (odds ratio = XXX, 95% CI: XXX–XXX, pvalue = XXX). There was [no evidence/evidence] of an association between surgery type and returning to surgery, as the confidence interval included/did not include 1 and the p-value was XXX. 
